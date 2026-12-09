@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -10,6 +12,8 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from hikcloudstream._config import (
     DEFAULT_JPEG_QUALITY,
@@ -267,6 +271,7 @@ class MjpegServer:
         preview_fps: float = DEFAULT_PREVIEW_FPS,
         jpeg_quality: int = DEFAULT_JPEG_QUALITY,
         max_width: int | None = None,
+        viewer_password: str | None = None,
     ) -> None:
         self._client = client
         self._camera = camera
@@ -279,6 +284,7 @@ class MjpegServer:
         self._preview_fps = preview_fps
         self._jpeg_quality = jpeg_quality
         self._max_width = max_width
+        self._viewer_password = viewer_password
         self._path = path or f"/{camera.device_serial}-{camera.channel_no}.ts"
         if not self._path.startswith("/"):
             self._path = f"/{self._path}"
@@ -302,6 +308,7 @@ class MjpegServer:
             preview_fps=self._preview_fps,
             jpeg_quality=self._jpeg_quality,
             max_width=self._max_width,
+            viewer_password=self._viewer_password,
         )
 
     def shutdown(self) -> None:
@@ -323,7 +330,17 @@ def serve_stream_proxy(
     preview_fps: float = DEFAULT_PREVIEW_FPS,
     jpeg_quality: int = DEFAULT_JPEG_QUALITY,
     max_width: int | None = None,
+    viewer_password: str | None = None,
+    auto_play: bool = False,
 ) -> str:
+    """Serve video using HTTP Basic authentication with username 'viewer'."""
+    generated_password = viewer_password is None
+    if viewer_password is None:
+        viewer_password = secrets.token_urlsafe(32)
+    elif not viewer_password:
+        raise ValueError("viewer_password must not be empty")
+    expected_auth = base64.b64encode(f"viewer:{viewer_password}".encode())
+
     ffmpeg = require_ffmpeg(ffmpeg_path)
     decrypt_key = _resolve_stream_decrypt_key(client, camera, validate_code)
     forced = _forced_stream_type(stream_type)
@@ -385,11 +402,23 @@ def serve_stream_proxy(
             self.send_header("Content-Type", hls_content_type(file_path))
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self) -> None:
+            scheme, _, credential = self.headers.get("Authorization", "").partition(" ")
+            if scheme.lower() != "basic" or not secrets.compare_digest(
+                credential.encode(), expected_auth
+            ):
+                self.send_response(401)
+                self.send_header(
+                    "WWW-Authenticate", 'Basic realm="hikcloudstream", charset="UTF-8"'
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
             request_path = self.path.split("?", 1)[0]
             if request_path in ("/", "/watch"):
                 body = viewer_html(
@@ -487,6 +516,8 @@ def serve_stream_proxy(
     viewer_url = f"http://{host}:{port}/"
     stream_url = f"http://{host}:{port}{stream_path}"
     print(f"Live viewer:  {viewer_url}")
+    if generated_password:
+        print(f"Viewer credentials: username viewer, password {viewer_password}")
     if viewer_mode == "hls":
         print(f"HLS:          http://{host}:{port}/hls/index.m3u8")
     print(f"MJPEG:        http://{host}:{port}/mjpeg")
@@ -499,6 +530,13 @@ def serve_stream_proxy(
         print(f"Preview:      {preview_fps:.0f} fps, JPEG q={jpeg_quality}")
     print("Open the viewer in your browser. Press Ctrl+C to stop.")
     try:
+        if auto_play:
+            threading.Thread(
+                target=play_url,
+                args=(stream_url,),
+                kwargs={"viewer_password": viewer_password},
+                daemon=True,
+            ).start()
         server.serve_forever()
     finally:
         if hls_stop is not None:
@@ -509,13 +547,28 @@ def serve_stream_proxy(
     return viewer_url
 
 
-def play_url(url: str, *, player: str = "ffplay") -> None:
+def play_url(url: str, *, player: str = "ffplay", viewer_password: str | None = None) -> None:
     resolved = shutil.which(player)
     if not resolved:
         raise FFmpegNotFoundError(
             f"{player!r} not found. Install ffmpeg (ffplay) or open the URL manually."
         )
-    subprocess.run(
-        [resolved, "-loglevel", "quiet", "-window_title", "hikcloudstream", url],
-        check=False,
-    )
+    command = [resolved, "-loglevel", "quiet", "-window_title", "hikcloudstream"]
+    if viewer_password is None:
+        subprocess.run([*command, url], check=False)
+        return
+
+    # Keep the viewer password out of ffplay's process arguments.
+    with httpx.stream(
+        "GET", url, auth=("viewer", viewer_password), trust_env=False, timeout=30.0
+    ) as response:
+        response.raise_for_status()
+        with subprocess.Popen(
+            [*command, "-f", "mpegts", "pipe:0"], stdin=subprocess.PIPE
+        ) as process:
+            assert process.stdin is not None
+            try:
+                for chunk in response.iter_bytes():
+                    process.stdin.write(chunk)
+            except BrokenPipeError:
+                pass

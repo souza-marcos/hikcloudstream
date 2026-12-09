@@ -71,7 +71,9 @@ uv run hikcloudstream-stream 1 -o preset-photo.jpg --zone-preset 2 --home-preset
 uv run hikcloudstream-stream 1 --record preset-video.ts --duration 30s --zone-preset 2 --home-preset 1
 ```
 
-Open `http://127.0.0.1:8558/` when using `--proxy` (default **HLS** player; use `--player mjpeg` for legacy MJPEG).
+Open `http://127.0.0.1:8558/` when using `--proxy` and sign in as `viewer`
+with the generated password printed in the terminal. The default player is
+**HLS**. Use `--player mjpeg` for legacy MJPEG.
 The CLI also reads these variables from a `.env` file in the current directory. An encrypted HEVC stream is decrypted and transcoded to H.264 for the browser HLS player; recording retains the original codec. Keep `.env` private.
 
 `--zone X,Y,W,H` selects a rectangle within the full live image using fractions from 0 to 1. It crops the photo or recording digitally and leaves the camera's physical position and optical zoom unchanged. The full view is used again for the next command. The cropped video is encoded as H.264 MPEG-TS.

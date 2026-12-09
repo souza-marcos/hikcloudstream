@@ -6,8 +6,6 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -39,7 +37,7 @@ from hikcloudstream.stream import (
     record_zone_stream,
     require_ffmpeg,
 )
-from hikcloudstream.stream.sinks.http import play_url, serve_stream_proxy
+from hikcloudstream.stream.sinks.http import serve_stream_proxy
 
 
 def _parse_duration(value: str) -> float:
@@ -314,18 +312,6 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 0
 
-            stream_url = (
-                f"http://{args.host}:{args.port}/"
-                f"{camera.device_serial}-{camera.channel_no}.ts"
-            )
-            if args.show:
-
-                def _delayed_play() -> None:
-                    time.sleep(0.8)
-                    play_url(stream_url, player="ffplay")
-
-                threading.Thread(target=_delayed_play, daemon=True).start()
-
             serve_stream_proxy(
                 client,
                 camera,
@@ -338,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
                 preview_fps=args.preview_fps,
                 jpeg_quality=args.jpeg_quality,
                 max_width=args.max_width or None,
+                auto_play=args.show,
             )
             return 0
         except httpx.HTTPError as exc:

@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The HTTP viewer and media routes require a per-run password by default.
+- The CLI limits `.env` settings to documented Hik-Connect keys, and the SDK
+  binds session headers to the authenticated HTTPS API origin.
+- Require an updated Certifi trust store and gate PyPI publishing on approved
+  `main` commits and a protected Trusted Publishing environment.
 - Login and auth redirects are restricted to HTTPS `hik-connect.com` / `ezvizlife.com` origins; HTTP redirects are no longer followed automatically
 - API payloads are no longer included in error messages
 - Viewer HTML escapes camera names; HLS file serving uses a strict path containment check

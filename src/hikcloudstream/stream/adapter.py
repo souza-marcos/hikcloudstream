@@ -33,11 +33,6 @@ class HikConnectStreamAdapter:
         self._token["service_urls"] = service_urls
         return service_urls
 
-    def _url(self, path: str) -> str:
-        if path.startswith("http"):
-            return path
-        return f"{self._client.base_url}{path}"
-
     def _http_request(
         self,
         method: str,
@@ -53,7 +48,7 @@ class HikConnectStreamAdapter:
         headers = self._client._headers()
         return self._client._http.request(
             method,
-            url,
+            self._client._session_url(url),
             params=params,
             data=data,
             json=json_body,
@@ -85,7 +80,7 @@ class HikConnectStreamAdapter:
     ) -> dict[str, Any]:
         response = self._http_request(
             method,
-            self._url(path),
+            path,
             params=params,
             data=data,
             json_body=json_body,

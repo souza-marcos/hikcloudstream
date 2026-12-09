@@ -10,24 +10,25 @@ import subprocess
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 from hikcloudstream._config import JPEG_MAGIC
 from hikcloudstream.exceptions import CameraNotFoundError
 from hikcloudstream.models import Camera, ClientConfig, Credentials
 
 DEFAULT_API = ClientConfig().api_base_url
+_CLI_ENV_KEYS = ("HIK_CONNECT_USER", "HIK_CONNECT_PASSWORD", "HIK_CONNECT_VALIDATE_CODE")
 
 
-def load_cli_environment() -> None:
-    """Load the current directory's .env without overriding exported variables."""
-    load_dotenv(dotenv_path=Path.cwd() / ".env", override=False)
+def _cli_settings() -> dict[str, str | None]:
+    values = dotenv_values(dotenv_path=Path.cwd() / ".env", interpolate=False)
+    return {key: os.environ[key] if key in os.environ else values.get(key) for key in _CLI_ENV_KEYS}
 
 
 def credentials_from_args(args: argparse.Namespace) -> Credentials:
-    load_cli_environment()
-    username = args.username or os.environ.get("HIK_CONNECT_USER", "")
-    password = args.password or os.environ.get("HIK_CONNECT_PASSWORD", "")
+    settings = _cli_settings()
+    username = args.username or settings["HIK_CONNECT_USER"]
+    password = args.password or settings["HIK_CONNECT_PASSWORD"]
     if not username or not password:
         raise RuntimeError(
             "username and password required (arguments or HIK_CONNECT_USER / HIK_CONNECT_PASSWORD)"
@@ -37,21 +38,19 @@ def credentials_from_args(args: argparse.Namespace) -> Credentials:
 
 def normalize_camera_args(args: argparse.Namespace) -> None:
     """Allow CAMERA as the only positional argument with env credentials."""
-    load_cli_environment()
     if (
         args.camera is None
         and args.password is None
         and args.username is not None
         and args.username.isdecimal()
-        and os.environ.get("HIK_CONNECT_USER")
+        and _cli_settings()["HIK_CONNECT_USER"]
     ):
         args.camera = int(args.username)
         args.username = None
 
 
 def verification_code_from_args(args: argparse.Namespace) -> str | None:
-    load_cli_environment()
-    return args.validate_code or os.environ.get("HIK_CONNECT_VALIDATE_CODE")
+    return args.validate_code or _cli_settings()["HIK_CONNECT_VALIDATE_CODE"]
 
 
 def add_auth_args(parser: argparse.ArgumentParser) -> None:

@@ -2,35 +2,26 @@
 
 ## One-time setup
 
-1. Create a [PyPI account](https://pypi.org/account/register/) if needed.
-2. Create an API token at https://pypi.org/manage/account/token/ (scope: entire account or project `hikcloudstream`).
-3. In GitHub repo **Settings → Secrets and variables → Actions**, add:
-   - `PYPI_API_TOKEN` — the PyPI token (including `pypi-` prefix)
-4. In GitHub repo **Settings → Environments**, create environment `pypi` (optional; used by the publish workflow).
+1. Protect `main` with required pull request reviews and all three CI matrix
+   checks. Restrict bypasses and force pushes. Limit creation of release tags
+   matching `v*` to release maintainers and block updates and deletion.
+2. In GitHub **Settings → Environments**, create `pypi`. Set required reviewers,
+   prevent self-review, and select only the `main` branch under deployment
+   branches and tags. Add no tag rules.
+3. In the PyPI project's **Publishing** settings, add a GitHub Trusted
+   Publisher. Use the actual GitHub owner and repository, workflow filename
+   `publish.yml`, and environment `pypi`.
+4. Remove the `PYPI_API_TOKEN` repository secret and revoke the old token in PyPI.
+   Remove any obsolete Trusted Publisher entries for this workflow.
 
 ## Release process
 
-```bash
-# bump version in pyproject.toml and src/hikcloudstream/__init__.py
-# update CHANGELOG.md
+Merge the version bump and changelog through the protected branch. Wait for
+the **CI** workflow triggered by the push to `main` to succeed on the exact
+commit. Create and push a release tag for that commit.
 
-uv run pytest tests/unit -v
-uv run ruff check src tests
-uv build
-
-git add -A
-git commit -m "chore(release): v0.1.x"
-git tag v0.1.x
-git push origin main --tags
-```
-
-Pushing a `v*` tag triggers [`.github/workflows/publish.yml`](../.github/workflows/publish.yml).
-
-## Manual publish (local)
-
-```bash
-uv build
-UV_PUBLISH_TOKEN=pypi-XXXX uv publish
-```
-
-Never commit tokens. Do not add tokens to the repository.
+Open **Actions → Publish → Run workflow**, select `main`, and enter the tag.
+The workflow checks that the tag commit is an ancestor of the selected
+`main` commit and has a successful push CI run on `main`. The
+environment reviewer approves the deployment before the publishing job
+can request its PyPI credential.

@@ -29,6 +29,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "certifi>=2026.10.19",
     "httpx>=0.28.0",
     "pycryptodome>=3.21.0",
     "pyezvizapi>=1.0.4.5",

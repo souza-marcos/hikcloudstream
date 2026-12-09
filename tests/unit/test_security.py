@@ -1,9 +1,15 @@
 """Security boundaries for cloud addresses, CLI arguments, and viewer HTML."""
 
+import io
+import os
 from argparse import Namespace
+from contextlib import nullcontext
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from threading import Event, Thread
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from hikcloudstream.cli._common import (
@@ -13,8 +19,10 @@ from hikcloudstream.cli._common import (
 )
 from hikcloudstream.client import HikConnectClient, _trusted_cloud_origin
 from hikcloudstream.exceptions import AuthenticationError
-from hikcloudstream.models import Credentials
+from hikcloudstream.models import Camera, Credentials, StreamType
 from hikcloudstream.stream import session as stream_session
+from hikcloudstream.stream.adapter import HikConnectStreamAdapter
+from hikcloudstream.stream.sinks import http as stream_http
 from hikcloudstream.stream.sinks.http import viewer_html
 
 
@@ -56,18 +64,150 @@ def test_cli_reads_dotenv_without_overriding_environment(
 ) -> None:
     (tmp_path / ".env").write_text(
         "HIK_CONNECT_USER=file-user\n"
-        "HIK_CONNECT_PASSWORD=file-password\n"
+        "HIK_CONNECT_PASSWORD=${OTHER_SETTING}\n"
         "HIK_CONNECT_VALIDATE_CODE=file-code\n"
+        "OTHER_SETTING=ignored\n"
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HIK_CONNECT_USER", "exported-user")
     monkeypatch.delenv("HIK_CONNECT_PASSWORD", raising=False)
     monkeypatch.delenv("HIK_CONNECT_VALIDATE_CODE", raising=False)
+    monkeypatch.delenv("OTHER_SETTING", raising=False)
     args = Namespace(username="1", password=None, camera=None, validate_code=None)
     normalize_camera_args(args)
     assert args.camera == 1
-    assert credentials_from_args(args) == Credentials("exported-user", "file-password")
+    assert credentials_from_args(args) == Credentials("exported-user", "${OTHER_SETTING}")
     assert verification_code_from_args(args) == "file-code"
+    assert "OTHER_SETTING" not in os.environ
+    assert "HIK_CONNECT_PASSWORD" not in os.environ
+    assert "HIK_CONNECT_VALIDATE_CODE" not in os.environ
+    assert credentials_from_args(
+        Namespace(username="arg-user", password="arg-password")
+    ) == Credentials("arg-user", "arg-password")
+
+
+@pytest.mark.parametrize("use_adapter", [False, True])
+def test_session_requests_are_restricted_to_the_https_origin(use_adapter: bool) -> None:
+    received = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        received.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    with HikConnectClient() as client:
+        client._http.close()
+        client._http = httpx.Client(transport=httpx.MockTransport(respond))
+        client.session_id = "dummy-session"
+        request = (
+            HikConnectStreamAdapter(client)._request_json if use_adapter else client.request_json
+        )
+        for url in (
+            "http://api.hik-connect.com/info",
+            "https://other.example/info",
+            "//other.example/info",
+            "https://api.hik-connect.com:8443/info",
+        ):
+            with pytest.raises(AuthenticationError):
+                request("GET", url)
+        assert received == []
+        assert request("GET", "/info") == {"ok": True}
+        assert request("GET", "https://api.hik-connect.com:443/info") == {"ok": True}
+        assert [call.headers["sessionId"] for call in received] == ["dummy-session"] * 2
+
+
+def test_proxy_requires_auth_for_viewer_and_all_media(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ready = Event()
+    servers: list[ThreadingHTTPServer] = []
+
+    class TestServer(ThreadingHTTPServer):
+        def serve_forever(self, poll_interval: float = 0.5) -> None:
+            servers.append(self)
+            ready.set()
+            super().serve_forever(poll_interval)
+
+    (tmp_path / "index.m3u8").write_text("#EXTM3U\nsegment.m4s\n")
+    (tmp_path / "segment.m4s").write_bytes(b"segment")
+    monkeypatch.setattr(stream_http, "ThreadingHTTPServer", TestServer)
+    monkeypatch.setattr(stream_http, "require_ffmpeg", lambda _path: "ffmpeg")
+    monkeypatch.setattr(stream_http, "_resolve_stream_decrypt_key", lambda *_args: None)
+    monkeypatch.setattr(
+        stream_http,
+        "_bootstrap_hls_ingest",
+        lambda *_args, **_kwargs: (tmp_path, Event(), None, 2, ""),
+    )
+
+    opened = []
+
+    def open_stream(*_args, **_kwargs):
+        opened.append(True)
+        return nullcontext(SimpleNamespace(start=lambda: None, _client=object()))
+
+    def write_media(_client, sink, **_kwargs):
+        sink.write(b"media")
+
+    monkeypatch.setattr(stream_http, "open_live_stream", open_stream)
+    monkeypatch.setattr(stream_http, "stream_mjpeg", write_media)
+    monkeypatch.setattr(stream_http, "remux_stream_to_mpegts", write_media)
+    camera = Camera(1, "Test Camera", "dummy", 1, "Dummy")
+    with HikConnectClient() as camera_client:
+        worker = Thread(
+            target=stream_http.serve_stream_proxy,
+            args=(camera_client, camera),
+            kwargs={"port": 0, "stream_type": StreamType.SUB, "viewer_password": "dummy-pass"},
+            daemon=True,
+        )
+        worker.start()
+        assert ready.wait(5)
+        server = servers[0]
+        try:
+            with httpx.Client(
+                base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False
+            ) as http:
+                paths = ("/", "/hls/index.m3u8", "/hls/segment.m4s", "/mjpeg", "/dummy-1.ts")
+                for path in paths:
+                    assert http.get(path).status_code == 401
+                    assert http.get(path, auth=("viewer", "wrong")).status_code == 401
+                assert opened == []
+                responses = [http.get(path, auth=("viewer", "dummy-pass")) for path in paths]
+                assert [response.status_code for response in responses] == [200] * len(paths)
+                assert "/hls/index.m3u8" in responses[0].text
+                assert "segment.m4s" in responses[1].text
+                assert responses[2].content == b"segment"
+                assert "access-control-allow-origin" not in responses[1].headers
+                assert [response.content for response in responses[3:]] == [b"media", b"media"]
+        finally:
+            server.shutdown()
+            worker.join(5)
+
+
+def test_ffplay_receives_media_without_credentials_in_its_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media = io.BytesIO()
+    commands = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Basic dmlld2VyOmR1bW15LXBhc3M="
+        return httpx.Response(200, content=b"synthetic media")
+
+    def launch(command, *, stdin):
+        commands.append(command)
+        return nullcontext(SimpleNamespace(stdin=media))
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        monkeypatch.setattr(
+            stream_http.httpx, "stream",
+            lambda method, url, **kwargs: http.stream(method, url, auth=kwargs["auth"]),
+        )
+        monkeypatch.setattr(stream_http.shutil, "which", lambda _name: "ffplay")
+        monkeypatch.setattr(stream_http.subprocess, "Popen", launch)
+        stream_http.play_url("http://127.0.0.1/dummy.ts", viewer_password="dummy-pass")
+
+    assert media.getvalue() == b"synthetic media"
+    assert commands[0][-1] == "pipe:0"
+    assert "dummy-pass" not in " ".join(commands[0])
 
 
 def test_viewer_escapes_camera_name() -> None:

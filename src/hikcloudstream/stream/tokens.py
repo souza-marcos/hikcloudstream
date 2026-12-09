@@ -16,10 +16,11 @@ def get_vtdu_tokens(adapter: HikConnectStreamAdapter, *, count: int = 5) -> list
     session_id = adapter._client.session_id
     if not session_id:
         raise AuthenticationError("not logged in")
+    token_url = adapter._client._session_url("/api/user/token/get")
 
     try:
         response = adapter._client._http.post(
-            f"{adapter._client.base_url}/api/user/token/get",
+            token_url,
             data={"sessionId": session_id, "count": count},
             headers=adapter._client._headers(),
             timeout=20.0,

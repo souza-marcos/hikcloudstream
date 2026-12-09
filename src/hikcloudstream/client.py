@@ -49,6 +49,7 @@ class HikConnectClient:
         self.config = config or ClientConfig()
         self.base_url = self.config.api_base_url.rstrip("/")
         self.session_id: str | None = None
+        self._session_origin: httpx.URL | None = None
         self.refresh_session_id: str | None = None
         self.account: str | None = None
         self._feature_code = secrets.token_hex(16)
@@ -133,8 +134,27 @@ class HikConnectClient:
         self.refresh_session_id = session.get("rfSessionId")
         if not self.session_id:
             raise AuthenticationError("login succeeded but sessionId is missing")
+        self._session_origin = httpx.URL(self.base_url)
         self._service_urls = None
         return None
+
+    def _session_url(self, path: str) -> httpx.URL:
+        base = httpx.URL(f"{self.base_url}/")
+        target = httpx.URL(path)
+        if not target.scheme and not target.host:
+            target = base.join(path.lstrip("/"))
+        origin = self._session_origin or base
+        if (
+            target.scheme != "https"
+            or not origin.host
+            or origin.scheme != "https"
+            or target.host != origin.host
+            or target.port != origin.port
+            or target.username
+            or target.password
+        ):
+            raise AuthenticationError("refusing to send a session to an untrusted origin")
+        return target
 
     def request_json(
         self,
@@ -144,10 +164,9 @@ class HikConnectClient:
         params: dict[str, Any] | None = None,
         data: dict[str, Any] | str | None = None,
     ) -> dict[str, Any]:
-        url = path if path.startswith("http") else f"{self.base_url}{path}"
         response = self._http.request(
             method,
-            url,
+            self._session_url(path),
             params=params,
             data=data,
             headers=self._headers(),
@@ -349,7 +368,7 @@ class HikConnectClient:
 
     def _capture_once(self, camera: Camera, is_encrypted: int) -> tuple[bytes, str | None]:
         response = self._http.put(
-            f"{self.base_url}/v3/devices/security/capture",
+            self._session_url("/v3/devices/security/capture"),
             params={
                 "deviceSerial": camera.device_serial,
                 "channelNo": camera.channel_no,

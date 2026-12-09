@@ -79,6 +79,13 @@ Requires **FFmpeg** on PATH. Unencrypted video uses `-c copy`. When a verificati
 
 Default player is **HLS** (hls.js + FFmpeg fMP4). Legacy **MJPEG** remains available.
 
+The viewer and all media routes require HTTP Basic authentication. Use
+`viewer` as the username and the generated password printed at startup.
+SDK callers can supply a distinct `viewer_password` to `serve_stream_proxy`
+or `MjpegServer`. Keep the listener on loopback for local use. For remote
+viewers, put an HTTPS reverse proxy in front of the loopback listener so
+credentials and video are encrypted in transit.
+
 ```bash
 hikcloudstream-stream 1 --proxy --player hls
 hikcloudstream-stream 17 --proxy --player hls
